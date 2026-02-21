@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Look and Say!</title>
+<style>
+  /* ── Reset & Base ──────────────────────────────────────── */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    height: 100%; width: 100%;
+    overflow: hidden;
+    font-family: 'Comic Sans MS', 'Chalkboard SE', 'Marker Felt', cursive, sans-serif;
+    background: #fdf6e3;
+    touch-action: manipulation;           /* avoid 300ms tap delay */
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* ── Layout ────────────────────────────────────────────── */
+  #app {
+    display: flex; flex-direction: column;
+    height: 100%;
+  }
+
+  /* ── Hidden parent cheat hit-box (top-left 80×80) ────── */
+  #cheat-zone {
+    position: fixed; top: 0; left: 0;
+    width: 80px; height: 80px;
+    z-index: 999;                         /* above everything */
+  }
+
+  /* ── Shape display area ────────────────────────────────── */
+  #stage {
+    flex: 1;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    gap: 18px;
+    padding: 10px;
+    position: relative;
+  }
+
+  #stage svg {
+    width: min(55vw, 55vh);
+    height: min(55vw, 55vh);
+    filter: drop-shadow(4px 6px 8px rgba(0,0,0,.18));
+    transition: transform .3s ease;
+  }
+
+  #stage svg.pop { animation: pop .45s ease; }
+  @keyframes pop {
+    0%   { transform: scale(0);   opacity: 0; }
+    60%  { transform: scale(1.15); opacity: 1; }
+    100% { transform: scale(1);   opacity: 1; }
+  }
+
+  /* ── Prompt / feedback text ────────────────────────────── */
+  #prompt {
+    font-size: clamp(1.3rem, 5vw, 2.4rem);
+    text-align: center;
+    color: #333;
+    min-height: 2.8em;
+    padding: 0 12px;
+  }
+
+  /* ── Microphone button ─────────────────────────────────── */
+  #mic-btn {
+    width: 80px; height: 80px;
+    border-radius: 50%;
+    border: 4px solid #555;
+    background: #fff;
+    font-size: 2.4rem;
+    cursor: pointer;
+    transition: background .2s, transform .15s;
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+  #mic-btn.listening {
+    background: #ff6b6b;
+    border-color: #c0392b;
+    animation: pulse 1s infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { transform: scale(1);   }
+    50%      { transform: scale(1.08); }
+  }
+
+  /* ── Celebration overlay ───────────────────────────────── */
+  #celebration {
+    position: fixed; inset: 0;
+    pointer-events: none;
+    z-index: 50;
+    display: none;
+  }
+  #celebration.active { display: block; }
+
+  .confetti {
+    position: absolute;
+    width: 12px; height: 12px;
+    border-radius: 2px;
+    opacity: 0;
+    animation: confettiFall 1.2s ease forwards;
+  }
+  @keyframes confettiFall {
+    0%   { opacity: 1; transform: translateY(0) rotate(0deg); }
+    100% { opacity: 0; transform: translateY(85vh) rotate(720deg); }
+  }
+
+  /* ── Bottom navigation bar ─────────────────────────────── */
+  #nav {
+    display: flex;
+    gap: 10px;
+    padding: 10px 14px 16px;
+    justify-content: center;
+    background: #f0e6d3;
+    border-top: 3px solid #e0d4c0;
+  }
+
+  .nav-btn {
+    flex: 1; max-width: 220px;
+    padding: 16px 10px;
+    font-size: clamp(1rem, 3.5vw, 1.35rem);
+    font-family: inherit;
+    font-weight: 700;
+    border: 3px solid #555;
+    border-radius: 16px;
+    cursor: pointer;
+    transition: background .15s, transform .1s;
+    text-align: center;
+  }
+  .nav-btn:active { transform: scale(.95); }
+
+  .nav-btn.active {
+    background: #ffd93d;
+    border-color: #e6a800;
+  }
+  .nav-btn:not(.active) {
+    background: #fff;
+  }
+
+  /* ── "Coming soon" overlay for Animals tab ─────────────── */
+  #animals-placeholder {
+    display: none;
+    flex: 1;
+    align-items: center; justify-content: center;
+    flex-direction: column;
+    gap: 16px;
+    padding: 20px;
+    text-align: center;
+  }
+  #animals-placeholder span.big { font-size: 4rem; }
+  #animals-placeholder p {
+    font-size: clamp(1.2rem, 4vw, 2rem);
+    color: #555;
+  }
+
+  /* ── Heard text (debug/feedback) ───────────────────────── */
+  #heard {
+    font-size: .85rem;
+    color: #999;
+    text-align: center;
+    min-height: 1.2em;
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- Hidden double-tap cheat zone -->
+  <div id="cheat-zone" aria-hidden="true"></div>
+
+  <!-- Shapes & Colors stage -->
+  <div id="stage">
+    <svg id="shape-svg" viewBox="0 0 200 200"></svg>
+    <div id="prompt">Tap the microphone and say what you see!</div>
+    <button id="mic-btn" aria-label="Start listening">&#x1F3A4;</button>
+    <div id="heard"></div>
+  </div>
+
+  <!-- Animals placeholder -->
+  <div id="animals-placeholder">
+    <span class="big">&#x1F43B;</span>
+    <p>Animal mode is coming soon!</p>
+  </div>
+
+  <!-- Celebration confetti overlay -->
+  <div id="celebration"></div>
+
+  <!-- Navigation -->
+  <nav id="nav">
+    <button class="nav-btn active" data-mode="shapes">Shapes &amp; Colors</button>
+    <button class="nav-btn" data-mode="animals">Animals</button>
+  </nav>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════════
+// Data
+// ═══════════════════════════════════════════════════════════
+const SHAPES = ['circle', 'square', 'triangle', 'star'];
+const COLORS = [
+  { name: 'red',    hex: '#e74c3c' },
+  { name: 'blue',   hex: '#2980b9' },
+  { name: 'green',  hex: '#27ae60' },
+  { name: 'yellow', hex: '#f1c40f' },
+  { name: 'orange', hex: '#e67e22' },
+  { name: 'purple', hex: '#8e44ad' },
+];
+
+// ═══════════════════════════════════════════════════════════
+// State
+// ═══════════════════════════════════════════════════════════
+let currentShape = '';
+let currentColor = '';   // color name
+let currentHex   = '';
+let isListening  = false;
+let recognition  = null;
+let synth        = window.speechSynthesis;
+let waitingFor   = null; // null | 'color' | 'shape'
+
+// ═══════════════════════════════════════════════════════════
+// DOM refs
+// ═══════════════════════════════════════════════════════════
+const shapeSvg    = document.getElementById('shape-svg');
+const promptEl    = document.getElementById('prompt');
+const micBtn      = document.getElementById('mic-btn');
+const heardEl     = document.getElementById('heard');
+const celebEl     = document.getElementById('celebration');
+const cheatZone   = document.getElementById('cheat-zone');
+const stageEl     = document.getElementById('stage');
+const animalsEl   = document.getElementById('animals-placeholder');
+const navBtns     = document.querySelectorAll('.nav-btn');
+
+// ═══════════════════════════════════════════════════════════
+// Shape renderers (SVG markup)
+// ═══════════════════════════════════════════════════════════
+function svgCircle(fill) {
+  return `<circle cx="100" cy="100" r="88" fill="${fill}" stroke="#333" stroke-width="4"/>`;
+}
+function svgSquare(fill) {
+  return `<rect x="16" y="16" width="168" height="168" rx="10" fill="${fill}" stroke="#333" stroke-width="4"/>`;
+}
+function svgTriangle(fill) {
+  return `<polygon points="100,12 192,188 8,188" fill="${fill}" stroke="#333" stroke-width="4" stroke-linejoin="round"/>`;
+}
+function svgStar(fill) {
+  // 5-point star
+  const cx = 100, cy = 100, outerR = 92, innerR = 38, points = 5;
+  let pts = [];
+  for (let i = 0; i < points * 2; i++) {
+    const angle = (Math.PI / 2 * 3) + (i * Math.PI / points);
+    const r = i % 2 === 0 ? outerR : innerR;
+    pts.push(`${cx + Math.cos(angle) * r},${cy + Math.sin(angle) * r}`);
+  }
+  return `<polygon points="${pts.join(' ')}" fill="${fill}" stroke="#333" stroke-width="4" stroke-linejoin="round"/>`;
+}
+
+const renderers = { circle: svgCircle, square: svgSquare, triangle: svgTriangle, star: svgStar };
+
+// ═══════════════════════════════════════════════════════════
+// Pick a new random shape + color (avoid immediate repeats)
+// ═══════════════════════════════════════════════════════════
+function nextRound() {
+  let s, c;
+  do { s = SHAPES[Math.floor(Math.random() * SHAPES.length)]; } while (s === currentShape && SHAPES.length > 1);
+  do { c = COLORS[Math.floor(Math.random() * COLORS.length)]; } while (c.name === currentColor && COLORS.length > 1);
+
+  currentShape = s;
+  currentColor = c.name;
+  currentHex   = c.hex;
+  waitingFor   = null;
+
+  shapeSvg.innerHTML = renderers[s](c.hex);
+  shapeSvg.classList.remove('pop');
+  void shapeSvg.offsetWidth; // reflow
+  shapeSvg.classList.add('pop');
+
+  promptEl.textContent = 'What do you see? Tap the mic!';
+  heardEl.textContent  = '';
+}
+
+// ═══════════════════════════════════════════════════════════
+// Speech Synthesis helper
+// ═══════════════════════════════════════════════════════════
+function speak(text, onEnd) {
+  synth.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.rate  = 0.9;
+  u.pitch = 1.1;
+  u.lang  = 'en-US';
+  if (onEnd) u.onend = onEnd;
+  synth.speak(u);
+}
+
+// ═══════════════════════════════════════════════════════════
+// Tada sound (generated via AudioContext – no external file)
+// ═══════════════════════════════════════════════════════════
+function playTada() {
+  try {
+    const ctx  = new (window.AudioContext || window.webkitAudioContext)();
+    const now  = ctx.currentTime;
+
+    // Three quick ascending notes
+    [523.25, 659.25, 783.99].forEach((freq, i) => {
+      const osc  = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.35, now + i * 0.15);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.15 + 0.45);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(now + i * 0.15);
+      osc.stop(now + i * 0.15 + 0.5);
+    });
+  } catch (_) { /* AudioContext not available – silent fallback */ }
+}
+
+// ═══════════════════════════════════════════════════════════
+// Celebration confetti burst
+// ═══════════════════════════════════════════════════════════
+function showCelebration() {
+  celebEl.innerHTML = '';
+  celebEl.classList.add('active');
+  const palette = ['#e74c3c','#2980b9','#27ae60','#f1c40f','#e67e22','#8e44ad','#1abc9c','#ff6b81'];
+  for (let i = 0; i < 40; i++) {
+    const c = document.createElement('div');
+    c.className = 'confetti';
+    c.style.left = Math.random() * 100 + '%';
+    c.style.top  = -10 + 'px';
+    c.style.background = palette[Math.floor(Math.random() * palette.length)];
+    c.style.animationDelay = (Math.random() * 0.5) + 's';
+    c.style.width  = (8 + Math.random() * 8) + 'px';
+    c.style.height = (8 + Math.random() * 8) + 'px';
+    celebEl.appendChild(c);
+  }
+  setTimeout(() => celebEl.classList.remove('active'), 1800);
+}
+
+// ═══════════════════════════════════════════════════════════
+// Fuzzy matching helpers
+// ═══════════════════════════════════════════════════════════
+
+// Levenshtein distance
+function levenshtein(a, b) {
+  const m = a.length, n = b.length;
+  const dp = Array.from({length: m + 1}, () => Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++)
+    for (let j = 1; j <= n; j++)
+      dp[i][j] = a[i-1] === b[j-1]
+        ? dp[i-1][j-1]
+        : 1 + Math.min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1]);
+  return dp[m][n];
+}
+
+// Common toddler mispronunciations / speech-recognition mishearings
+const ALIASES = {
+  // Colors
+  red:    ['red', 'wed', 'wred', 'bread', 'read', 'rad', 'ред', 'ret', 'ree', 'rid'],
+  blue:   ['blue', 'boo', 'bwue', 'bloo', 'blew', 'bue', 'bru', 'blo', 'bew'],
+  green:  ['green', 'gween', 'gree', 'greed', 'gren', 'grin', 'gweed', 'keen'],
+  yellow: ['yellow', 'yewow', 'yello', 'yewo', 'yelo', 'lellow', 'yeyo', 'yella'],
+  orange: ['orange', 'owange', 'ornge', 'oange', 'ornj', 'orinj', 'owanj'],
+  purple: ['purple', 'purpel', 'puhple', 'pupple', 'burple', 'pruple', 'perple'],
+  // Shapes
+  circle:   ['circle', 'circul', 'sircle', 'serkle', 'cirkle', 'sircul', 'sirkle', 'serkul'],
+  square:   ['square', 'sqware', 'skware', 'skwair', 'squar', 'sqwer', 'swear', 'where'],
+  triangle: ['triangle', 'twingle', 'trinagle', 'trangle', 'twying', 'try angle', 'trinagel', 'twiangle'],
+  star:     ['star', 'stah', 'tsar', 'staw', 'tar', 'scar', 'czar'],
+};
+
+// Returns true if `heard` fuzzy-matches `target`
+function fuzzyMatch(heard, target) {
+  if (!heard) return false;
+  const h = heard.toLowerCase().trim();
+  const t = target.toLowerCase();
+
+  // Direct substring check
+  if (h.includes(t) || t.includes(h)) return true;
+
+  // Check every word in the heard phrase
+  const words = h.split(/\s+/);
+
+  for (const word of words) {
+    // Exact alias match
+    if (ALIASES[t] && ALIASES[t].includes(word)) return true;
+
+    // Levenshtein tolerance: allow up to ~30% error for short words
+    const maxDist = t.length <= 3 ? 1 : Math.ceil(t.length * 0.35);
+    if (levenshtein(word, t) <= maxDist) return true;
+
+    // Also check against aliases with Levenshtein
+    if (ALIASES[t]) {
+      for (const alias of ALIASES[t]) {
+        const aDist = alias.length <= 3 ? 1 : Math.ceil(alias.length * 0.35);
+        if (levenshtein(word, alias) <= aDist) return true;
+      }
+    }
+  }
+  return false;
+}
+
+// ═══════════════════════════════════════════════════════════
+// Process what the child said
+// ═══════════════════════════════════════════════════════════
+function processAnswer(transcript) {
+  const heardColor = fuzzyMatch(transcript, currentColor);
+  const heardShape = fuzzyMatch(transcript, currentShape);
+
+  // If we were waiting for a specific missing piece
+  if (waitingFor === 'color' && heardColor) {
+    // They got it!
+    celebrate();
+    return;
+  }
+  if (waitingFor === 'shape' && heardShape) {
+    celebrate();
+    return;
+  }
+  // If waiting for one piece and they said the OTHER one again, re-prompt
+  if (waitingFor === 'color' && heardShape && !heardColor) {
+    speak(`Yes it's a ${currentShape}! But what color is it?`);
+    promptEl.textContent = `Right, it's a ${currentShape}! What color?`;
+    return;
+  }
+  if (waitingFor === 'shape' && heardColor && !heardShape) {
+    speak(`Yes it's ${currentColor}! But what shape is it?`);
+    promptEl.textContent = `Right, it's ${currentColor}! What shape?`;
+    return;
+  }
+
+  // Fresh attempt
+  if (heardColor && heardShape) {
+    celebrate();
+  } else if (heardColor && !heardShape) {
+    waitingFor = 'shape';
+    speak(`That's right! It's ${currentColor}! But what shape is it?`);
+    promptEl.textContent = `Yes, ${currentColor}! What shape?`;
+  } else if (heardShape && !heardColor) {
+    waitingFor = 'color';
+    speak(`That's right! It's a ${currentShape}! But what color is it?`);
+    promptEl.textContent = `Yes, a ${currentShape}! What color?`;
+  } else {
+    speak(`Hmm, try again! What color and shape do you see?`);
+    promptEl.textContent = 'Try again! What do you see?';
+  }
+}
+
+function celebrate() {
+  playTada();
+  showCelebration();
+  const msg = `That's a ${currentColor} ${currentShape}! Great job!`;
+  promptEl.textContent = msg;
+  speak(msg, () => {
+    setTimeout(nextRound, 600);
+  });
+  waitingFor = null;
+}
+
+// ═══════════════════════════════════════════════════════════
+// Speech Recognition setup
+// ═══════════════════════════════════════════════════════════
+function setupRecognition() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    promptEl.textContent = 'Sorry, your browser does not support speech recognition.';
+    micBtn.style.display = 'none';
+    return;
+  }
+
+  recognition = new SR();
+  recognition.continuous  = false;
+  recognition.interimResults = false;
+  recognition.lang = 'en-US';
+
+  recognition.onresult = (e) => {
+    const transcript = e.results[0][0].transcript;
+    heardEl.textContent = `I heard: "${transcript}"`;
+    processAnswer(transcript);
+  };
+
+  recognition.onerror = (e) => {
+    if (e.error === 'no-speech') {
+      heardEl.textContent = "I didn't hear anything. Try again!";
+    } else if (e.error === 'aborted') {
+      // intentional stop – ignore
+    } else {
+      heardEl.textContent = `Oops: ${e.error}. Try again!`;
+    }
+    stopListening();
+  };
+
+  recognition.onend = () => {
+    stopListening();
+  };
+}
+
+function startListening() {
+  if (!recognition || isListening) return;
+  synth.cancel(); // stop any ongoing speech
+  try {
+    recognition.start();
+    isListening = true;
+    micBtn.classList.add('listening');
+    heardEl.textContent = 'Listening...';
+  } catch (_) { /* already started */ }
+}
+
+function stopListening() {
+  isListening = false;
+  micBtn.classList.remove('listening');
+  try { recognition.stop(); } catch (_) {}
+}
+
+micBtn.addEventListener('click', () => {
+  if (isListening) {
+    stopListening();
+  } else {
+    startListening();
+  }
+});
+
+// ═══════════════════════════════════════════════════════════
+// Parent cheat mode – double-tap top-left corner
+// ═══════════════════════════════════════════════════════════
+let lastCheatTap = 0;
+cheatZone.addEventListener('pointerup', (e) => {
+  e.preventDefault();
+  const now = Date.now();
+  if (now - lastCheatTap < 400) {
+    // Double-tap detected
+    stopListening();
+    const answer = `This is a ${currentColor} ${currentShape}!`;
+    speak(answer, () => {
+      setTimeout(nextRound, 500);
+    });
+    promptEl.textContent = answer;
+    heardEl.textContent = '';
+    lastCheatTap = 0;
+  } else {
+    lastCheatTap = now;
+  }
+});
+
+// ═══════════════════════════════════════════════════════════
+// Navigation (Shapes & Colors ↔ Animals)
+// ═══════════════════════════════════════════════════════════
+navBtns.forEach(btn => {
+  btn.addEventListener('click', () => {
+    navBtns.forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+
+    const mode = btn.dataset.mode;
+    if (mode === 'shapes') {
+      stageEl.style.display  = 'flex';
+      animalsEl.style.display = 'none';
+      nextRound();
+    } else {
+      stageEl.style.display  = 'none';
+      animalsEl.style.display = 'flex';
+      stopListening();
+      synth.cancel();
+    }
+  });
+});
+
+// ═══════════════════════════════════════════════════════════
+// Init
+// ═══════════════════════════════════════════════════════════
+setupRecognition();
+nextRound();
+</script>
+</body>
+</html>
